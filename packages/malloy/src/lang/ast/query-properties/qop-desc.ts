@@ -17,6 +17,24 @@ import {QueryClass} from '../types/query-property-interface';
 import {PartialBuilder} from '../query-builders/partial-builder';
 import type {QueryOperationSpace} from '../field-space/query-spaces';
 import {modernizeTermsForUserText} from '../../utils';
+import {Aggregate} from './aggregate';
+import {Calculate} from './calculate';
+import {GroupBy} from './group-by';
+import {Nests} from './nests';
+import {ProjectStatement} from './project-statement';
+
+// The query properties whose items become fields of the segment's output.
+function declaresOutputFields(
+  qp: QueryProperty
+): qp is GroupBy | Aggregate | Calculate | ProjectStatement | Nests {
+  return (
+    qp instanceof GroupBy ||
+    qp instanceof Aggregate ||
+    qp instanceof Calculate ||
+    qp instanceof ProjectStatement ||
+    qp instanceof Nests
+  );
+}
 
 function queryContextName(queryClass: QueryClass): string {
   const className = modernizeTermsForUserText(queryClass);
@@ -93,14 +111,23 @@ export class QOpDesc extends ListOf<QueryProperty> {
     isNestIn: QueryOperationSpace | undefined
   ): OpDesc {
     const build = this.getBuilder(inputFS, isNestIn, this);
-    for (const qp of this.list) {
-      if (
-        this.opClass &&
-        qp.forceQueryClass &&
-        qp.forceQueryClass !== this.opClass
-      ) {
-        continue;
+    const properties = this.list.filter(
+      qp =>
+        !(
+          this.opClass &&
+          qp.forceQueryClass &&
+          qp.forceQueryClass !== this.opClass
+        )
+    );
+    // Count output names first, so collisions don't depend on item order.
+    const outputItems: MalloyElement[] = [];
+    for (const qp of properties) {
+      if (declaresOutputFields(qp)) {
+        outputItems.push(...qp.list);
       }
+    }
+    build.resultFS.claimOutputNames(outputItems);
+    for (const qp of properties) {
       build.execute(qp);
     }
     const segment = build.finalize(this.refineThis);

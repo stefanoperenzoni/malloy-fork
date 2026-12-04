@@ -4,6 +4,15 @@ _Breaking changes indicated with \*_
 
 We will use this space to highlight major and/or breaking changes to Malloy.
 
+### \* Auto-renamed output names no longer depend on field order
+
+When several items in a query stage want the same output name, every dotted
+reference among them is renamed to its full path: `group_by: a.x, b.x` outputs
+`a_x` and `b_x` in either order, and `group_by: b.x, x` now compiles.
+
+**Breaking:** the first dotted reference used to keep the short name
+(`x`, `b_x`). Write `x is a.x` to keep it.
+
 ### \* The `none` filter literal (matches nothing)
 
 Filter expressions gain a `none` keyword — the "always false" companion to the

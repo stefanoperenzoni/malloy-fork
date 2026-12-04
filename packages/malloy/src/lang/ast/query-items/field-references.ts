@@ -10,6 +10,7 @@ import type {
   TypeDesc,
 } from '../../../model/malloy_types';
 import type {DynamicSpace} from '../field-space/dynamic-space';
+import type {QueryOperationSpace} from '../field-space/query-spaces';
 import {ReferenceField} from '../field-space/reference-field';
 import {DefinitionList} from '../types/definition-list';
 
@@ -69,20 +70,25 @@ export abstract class FieldReference
 
   makeEntry(fs: DynamicSpace) {
     const refName = this.outputName;
-    if (fs.entry(refName) === undefined) {
+    const taken = fs.entry(refName) !== undefined;
+    // A dotted reference is renamed to its full path when its name is
+    // already in the output or contested within this segment.
+    const declCtor = this.autoRenameDeclarationCtor();
+    if (declCtor && this.list.length > 1 && fs.isQueryFieldSpace()) {
+      const output = fs.outputSpace();
+      if (taken || output.contestedNames.has(refName)) {
+        this.autoRename(fs, output, declCtor, refName, taken);
+        return;
+      }
+    }
+    if (!taken) {
       // In a QuerySpace, this needs to be able to find the thing to which it refers
       const fromFS = fs.isQueryFieldSpace() ? fs.inputSpace() : fs;
       fs.newEntry(refName, this, new ReferenceField(this, fromFS));
       return;
     }
-    // The natural (last-segment) name is taken. A dotted reference can be
-    // auto-renamed using its full path; a single-name reference has no prefix
-    // to disambiguate with, so it stays a hard error.
-    const declCtor = this.autoRenameDeclarationCtor();
-    if (declCtor && this.list.length > 1 && fs.isQueryFieldSpace()) {
-      this.autoRename(fs, fs.outputSpace().synthesizedNames, declCtor, refName);
-      return;
-    }
+    // A single-name reference has no prefix to disambiguate with, so a
+    // collision stays a hard error.
     if (
       fs.isQueryFieldSpace() &&
       fs.outputSpace().synthesizedNames.has(refName)
@@ -106,24 +112,31 @@ export abstract class FieldReference
   // let its normal makeEntry produce the (renamed) output field.
   private autoRename(
     fs: DynamicSpace,
-    synthesizedNames: Set<string>,
+    output: QueryOperationSpace,
     declCtor: FieldDeclarationConstructor,
-    refName: string
+    refName: string,
+    taken: boolean
   ): void {
-    // `path.join('_')`, then `_2`, `_3`, ... until free. The synthetic name
-    // yields to whatever is already in the output, so a user-written name wins.
+    // `path.join('_')`, then `_2`, `_3`, ... until it is neither in the
+    // output nor claimed by an item of this segment.
     const base = this.path.join('_');
     let autoName = base;
     let n = 2;
-    while (fs.entry(autoName) !== undefined) {
+    while (
+      fs.entry(autoName) !== undefined ||
+      output.claimedNames.has(autoName)
+    ) {
       autoName = `${base}_${n++}`;
     }
-    synthesizedNames.add(autoName);
+    output.synthesizedNames.add(autoName);
+    const why = taken
+      ? `Output already has a field named '${refName}'`
+      : `More than one field in this query would be named '${refName}'`;
     this.logWarning(
       'output-field-auto-renamed',
-      `Output already has a field named '${refName}', so '${this.refString}' ` +
-        `was renamed to '${autoName}'. Write '${autoName} is ${this.refString}' ` +
-        'to set the name explicitly and silence this warning.'
+      `${why}, so '${this.refString}' was renamed to '${autoName}'. ` +
+        `Write '${autoName} is ${this.refString}' to set the name ` +
+        'explicitly and silence this warning.'
     );
     const renamedRef = new ExpressionFieldReference(
       this.list.map(n => new FieldName(n.refString))

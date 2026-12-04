@@ -11,9 +11,11 @@ import type {MalloyElement} from '../types/malloy-element';
 import {SpaceField} from '../types/space-field';
 
 import {
+  FieldReference,
   RefineFromFieldReference,
   WildcardFieldReference,
 } from '../query-items/field-references';
+import {canMakeEntry} from '../types/space-entry';
 import {RefinedSpace} from './refined-space';
 import type {LookupResult} from '../types/lookup-result';
 import {accessibleEntries, resolveNamespace} from './static-space';
@@ -71,6 +73,41 @@ export abstract class QueryOperationSpace
   // minted them, rather than on the entries: a later explicit definition that
   // lands on a synthesized name is a hard error, not a silent shadow.
   synthesizedNames = new Set<string>();
+
+  // Output names more than one item of this segment asks for. A dotted
+  // reference to one of them is renamed even when it comes first.
+  contestedNames = new Set<string>();
+
+  // Every output name an item of this segment asks for. Synthesized names
+  // avoid these, so a name the user wrote wins.
+  claimedNames = new Set<string>();
+
+  /**
+   * Count the output names this segment's items ask for, before any is
+   * entered. Names already in the output (a refined view's columns) are not
+   * counted.
+   */
+  claimOutputNames(items: MalloyElement[]): void {
+    const counts = new Map<string, number>();
+    const claim = (name: string) => {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    };
+    for (const item of items) {
+      if (item instanceof WildcardFieldReference) {
+        this.wildcardNames(item).forEach(claim);
+      } else if (item instanceof FieldReference) {
+        claim(item.outputName);
+      } else if (canMakeEntry(item)) {
+        claim(item.getName());
+      }
+    }
+    for (const [name, count] of counts) {
+      this.claimedNames.add(name);
+      if (count > 1) {
+        this.contestedNames.add(name);
+      }
+    }
+  }
 
   // Reference summary is not computed until `queryFieldDefs` is called
   // (or `getPipeSegment` for index segments). Reading it before that throws;
@@ -192,6 +229,42 @@ export abstract class QueryOperationSpace
     return entries;
   }
 
+  // A wildcard outputs scalar atomic fields the dialect doesn't ignore.
+  private wildcardOutputs(name: string, eType: model.TypeDesc): boolean {
+    const dialect = this.dialectObj();
+    return (
+      model.TD.isAtomic(eType) &&
+      model.expressionIsScalar(eType.expressionType) &&
+      (dialect === undefined || !dialect.ignoreInProject(name))
+    );
+  }
+
+  // The names a wildcard expands to, without logging errors.
+  private wildcardNames(wild: WildcardFieldReference): string[] {
+    const ns = resolveNamespace(
+      this.exprSpace,
+      wild.joinPath?.list ?? [],
+      'public',
+      '*'
+    );
+    if (ns.error) {
+      return [];
+    }
+    const dialect = this.dialectObj();
+    return accessibleEntries(ns.space, ns.accessLevel)
+      .filter(([name, entry]) => {
+        if (wild.except.has(name) || entry.refType === 'parameter') {
+          return false;
+        }
+        const eType = entry.typeDesc();
+        return (
+          this.wildcardOutputs(name, eType) &&
+          !(eType.type === 'boolean' && dialect?.booleanType === 'none')
+        );
+      })
+      .map(([name]) => name);
+  }
+
   protected addWild(wild: WildcardFieldReference): void {
     const entries = this.wildcardExpansion(wild);
     if (entries === undefined) {
@@ -209,11 +282,7 @@ export abstract class QueryOperationSpace
         );
       } else {
         const eType = entry.typeDesc();
-        if (
-          model.TD.isAtomic(eType) &&
-          model.expressionIsScalar(eType.expressionType) &&
-          (dialect === undefined || !dialect.ignoreInProject(name))
-        ) {
+        if (this.wildcardOutputs(name, eType)) {
           if (eType.type === 'boolean' && dialect?.booleanType === 'none') {
             const path = joinPath.concat(name).join('.');
             wild.logWarning('wildcard-omits-boolean', {

@@ -23,4 +23,16 @@ describe('misc tests for regressions that have no better home', () => {
     expect(schema.getFieldByName('state')).toBeDefined();
     expect(schema.getFieldByName('s2_state')).toBeDefined();
   });
+
+  test('every dotted reference to a contested name is renamed and runnable', async () => {
+    const query = testDatabase.runtime.loadQuery(`
+      run: db.table('malloytest.state_facts') extend {
+        join_one: s1 is db.table('malloytest.state_facts') on state = s1.state
+        join_one: s2 is db.table('malloytest.state_facts') on state = s2.state
+      } -> { group_by: s2.state, s1.state; limit: 1 }
+    `);
+    const result = await query.run();
+    const schema = result.resultExplore;
+    expect(schema.allFields.map(f => f.name)).toEqual(['s2_state', 's1_state']);
+  });
 });
